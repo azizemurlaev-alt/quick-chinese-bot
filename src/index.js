@@ -6,6 +6,7 @@ import LESSONS from "./lessons.js";
 import CONTENT_HSK1 from "./content.js";
 import CONTENT_MORE from "./content_more.js";
 import LEVEL_WORDS, { LESSON_TITLES } from "./vocab.js";
+import LESSON_TEXTS from "./texts.js";
 
 const PACK = 20; // слов в одном наборе
 let ORIGIN = ""; // адрес воркера, нужен для кнопки мини-приложения
@@ -32,7 +33,7 @@ const CONTENT = (() => {
   }
   return out;
 })();
-const CONTENT_JSON = JSON.stringify({ ...CONTENT, lesson_titles: LESSON_TITLES });
+const CONTENT_JSON = JSON.stringify({ ...CONTENT, lesson_titles: LESSON_TITLES, texts: LESSON_TEXTS });
 
 /* ---------- Замена курса HSK 2–6 на HSK 3.0 ----------
    Старые списки HSK 2.0 (source_row 100000+) удаляются вместе с прогрессом
@@ -602,7 +603,7 @@ async function apiRoute(req, url, env) {
   return jsonResp({ error: "not found" }, 404);
 }
 
-const GAMES = ["mix", "word", "meaning", "picture", "match", "memory", "build", "learn", "review", "gap", "dialogue", "today", "weak", "opened"];
+const GAMES = ["mix", "word", "meaning", "picture", "match", "memory", "build", "learn", "review", "gap", "dialogue", "today", "weak", "opened", "text"];
 
 // Записать результаты раунда: оценки слов, интервалы повторения, XP, статистика дня.
 // Всё сделано в нескольких запросах (у D1 есть лимит запросов на один вызов воркера).

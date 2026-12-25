@@ -187,6 +187,17 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
 .today .glegend{display:flex;flex-direction:column;gap:2px;color:var(--muted);font-size:11.5px;line-height:1.35}
 .today .glegend b{color:var(--text);font-weight:700}
 .stars{font-size:28px;line-height:1.2;letter-spacing:3px;color:#f5a623;margin-bottom:3px}
+.lt-head{margin:4px 2px 12px}
+.lt-head .tk,.lt-newlabel{font-size:11px;font-weight:800;color:var(--accent);letter-spacing:.6px;line-height:1.3}
+.lt-title{font-size:26px;line-height:1.25;margin:4px 0 0}
+.lt-newlabel{margin:0 2px 6px}
+.lt-words{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+.lt-word{background:var(--accent-bg);color:var(--accent);border-radius:9px;padding:5px 8px;font-size:15px;font-weight:700}
+.lt-body{display:flex;flex-direction:column;gap:10px;margin-bottom:16px}
+.lt-s{background:var(--card);border-radius:16px;padding:13px 15px;box-shadow:var(--sh)}
+.lt-z{display:block;width:100%;text-align:left;font-size:22px;font-weight:600;line-height:1.55;color:var(--text)}
+.lt-p{color:var(--accent);font-size:14px;line-height:1.4;margin-top:3px;font-weight:600}
+.lt-r{font-size:15px;line-height:1.4;margin-top:5px}
 </style>
 </head>
 <body>
@@ -197,7 +208,7 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
   var tg = window.Telegram && window.Telegram.WebApp;
   var app = document.getElementById('app');
   var BAD_EMOJI = ['❓', '💬', '➕', '❌', '🔗', '🔢', '◐', '↔️', '📏', '📍', '🔤', '🔹'];
-  var S = { words: [], byId: {}, byHz: {}, scores: {}, due: {}, user: null, lesson: 0, level: 1, tab: 'course', cur: 0, lw: {}, lessons: [], content: { phrases: [], qa: [], gaps: [] }, titles: {},
+  var S = { words: [], byId: {}, byHz: {}, byLvHz: {}, scores: {}, due: {}, user: null, lesson: 0, level: 1, tab: 'course', cur: 0, lw: {}, lessons: [], content: { phrases: [], qa: [], gaps: [] }, titles: {}, texts: {},
     today: { words: 0, answers: 0, correct: 0, xp: 0 }, goal: 15 };
 
   /* ---------- helpers ---------- */
@@ -282,6 +293,8 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
         });
       });
       S.titles = d.lesson_titles || {};
+      S.texts = d.texts || {};
+      if (!S.titles[1]) { var tt = []; (S.texts[1] || []).forEach(function (x) { tt.push(x.title || ''); }); if (tt.length) S.titles[1] = tt; }
     }).catch(function () {});
   }
   function load() {
@@ -289,7 +302,7 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
       S.words = rows.map(function (w) {
         var o = { id: w.id, row: w.source_row, hz: clean(w.hanzi), py: w.pinyin, ru: w.meaning_ru, ls: w.lessons || [], lv: w.level || 1,
           pos: w.pos || '', ex: w.example_zh || '', exPy: w.example_pinyin || '', exRu: w.example_ru || '' };
-        S.byId[o.id] = o; if (!S.byHz[o.hz]) S.byHz[o.hz] = o; return o;
+        S.byId[o.id] = o; if (!S.byHz[o.hz]) S.byHz[o.hz] = o; S.byLvHz[o.lv + '|' + o.hz] = o; return o;
       });
       var nav = savedNav();
       if (nav.level >= 1 && nav.level <= 6 && S.words.some(function (w) { return w.lv === nav.level; })) S.level = nav.level;
@@ -531,6 +544,11 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
         h('button', { class: 'circ pu', on: { click: function () { S.lesson = L; saveNav(); startQuiz('mix'); } } }, h('span', { class: 'b' }, '🎯'), 'Практика'),
         h('button', { class: 'circ gr', on: { click: function () { S.lesson = L; saveNav(); showTab('practice'); } } }, h('span', { class: 'b' }, '🎮'), 'Игры')));
       kids.push(h('div', { class: 'hint' }, h('div', { class: 'bubble' }, 'Продолжим с урока ' + L + '!'), h('div', { class: 'mas' }, '🐼')));
+      var tx = S.texts[S.level] && S.texts[S.level][L - 1];
+      if (tx) kids.push(h('button', { class: 'btn', style: 'margin-top:12px;padding:12px 14px;font-size:15px', on: { click: function (ev) {
+        if (ev && ev.stopPropagation) ev.stopPropagation();
+        openLessonText(S.level, L);
+      } } }, '📖 Текст урока и викторина'));
     }
     return h('div', { class: 'lc' + (cur ? ' cur' : ''), on: { click: function () { if (S.cur !== L) { setCur(L); tabCourse(); } } } }, kids);
   }
@@ -851,6 +869,44 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
     });
     render(h('div', {}, header('Тексты и примеры', ps.length + ' ' + plural(ps.length, 'текст', 'текста', 'текстов')),
       h('div', { class: 'sub' }, scopeInfo()), h('div', { class: 'list' }, rows)));
+  }
+
+  /* ---------- «Текст урока» и викторина по тексту ---------- */
+  function lessonTextEntry(lv, L) {
+    var arr = S.texts && (S.texts[String(lv)] || S.texts[lv]);
+    return arr && arr[L - 1];
+  }
+  function openLessonText(lv, L) {
+    var tx = lessonTextEntry(lv, L);
+    if (!tx) { toast('Текст для этого урока пока не готов'); return; }
+    var rows = tx.sentences.map(function (s) {
+      return h('div', { class: 'lt-s' },
+        h('button', { class: 'lt-z', on: { click: function () { speak(s.z); } } }, s.z),
+        s.p ? h('div', { class: 'lt-p' }, s.p) : null,
+        h('div', { class: 'lt-r' }, s.r));
+    });
+    var words = h('div', { class: 'lt-words' }, tx.used.map(function (w) { return h('span', { class: 'lt-word' }, w); }));
+    render(h('div', {},
+      header('Текст урока · ' + L, 'HSK ' + lv),
+      h('div', { class: 'lt-head' }, h('div', { class: 'tk' }, 'HSK ' + lv + ' · УРОК ' + L), h('h1', { class: 'lt-title' }, tx.title || '')),
+      h('div', { class: 'lt-newlabel' }, 'НОВЫЕ СЛОВА В ТЕКСТЕ'),
+      words,
+      h('div', { class: 'lt-body' }, rows),
+      window.speechSynthesis ? h('button', { class: 'btn', style: 'margin-bottom:10px', on: { click: function () { speak(tx.sentences.map(function (s) { return s.z; }).join('')); } } }, '🔊 Прослушать текст') : null,
+      h('button', { class: 'btn primary', on: { click: function () { startTextQuiz(lv, L); } } }, '🎯 Викторина по тексту · ' + tx.quiz.length + ' ' + plural(tx.quiz.length, 'вопрос', 'вопроса', 'вопросов')),
+      h('div', { class: 'note muted' }, 'В каждом вопросе пропущено новое слово из этого текста. Нажми на предложение, чтобы услышать его.')));
+  }
+  function startTextQuiz(lv, L) {
+    var tx = lessonTextEntry(lv, L);
+    if (!tx || !tx.quiz || !tx.quiz.length) { toast('Для этого урока пока нет вопросов'); return; }
+    var qs = tx.quiz.map(function (q) {
+      var w = S.byLvHz[lv + '|' + q.a];
+      if (!w) return null;
+      var opts = shuffle([q.a].concat(q.o || []));
+      return { t: 'gap', gap: { z: q.z, p: '', a: q.a, o: q.o || [], r: q.r }, opts: opts, ans: opts.indexOf(q.a), w: w };
+    }).filter(function (q) { return !!q; });
+    if (!qs.length) { toast('Для этого урока пока нет вопросов'); return; }
+    runQuiz('Викторина по тексту · урок ' + L, 'text', shuffle(qs), function () { startTextQuiz(lv, L); });
   }
 
   /* ---------- learn (flashcards) ---------- */
