@@ -3,10 +3,97 @@
 
 import APP_HTML from "./app.js";
 import LESSONS from "./lessons.js";
+import CONTENT_HSK1 from "./content.js";
+import CONTENT_MORE from "./content_more.js";
+import LEVEL_WORDS from "./vocab.js";
 
 const PACK = 20; // слов в одном наборе
 let ORIGIN = ""; // адрес воркера, нужен для кнопки мини-приложения
 const INTERVAL_MIN = [10, 1440, 2880, 5760, 10080, 20160]; // по рекорду 0..5: 10 мин, 1, 2, 4, 7, 14 дней
+const HSK_LEVELS = [1, 2, 3, 4, 5, 6];
+
+// Уроки новых слов: иероглиф → [номер урока]. У HSK 1 уроки лежат в lessons.js.
+const NEW_LESSONS = new Map();
+for (const words of Object.values(LEVEL_WORDS)) {
+  for (const w of words) NEW_LESSONS.set(w[0], [w[4]]);
+}
+
+/* ---------- Контент: фразы, диалоги, пропуски ---------- */
+
+// HSK 1: content.js (без уровня, уровень считаем первым). HSK 2–6: content_more.js.
+const CONTENT = (() => {
+  const out = { phrases: [], qa: [], gaps: [] };
+  for (const kind of Object.keys(out)) {
+    (CONTENT_HSK1[kind] || []).forEach((it, i) => out[kind].push({ ...it, lv: 1, id: `1-${kind}-${i}` }));
+    (CONTENT_MORE[kind] || []).forEach((it, i) => out[kind].push({ ...it, lv: it.lv || 2, id: `${it.lv || 2}-${kind}-${i}` }));
+  }
+  return out;
+})();
+const CONTENT_JSON = JSON.stringify(CONTENT);
+
+/* ---------- Автозаполнение D1 словами HSK 2–6 ----------
+   Пользователю не нужно руками запускать SQL: при первом /api/words или
+   обращении к боту воркер сам добавит недостающие слова. Повторный запуск
+   безопасен: source_row и hanzi уникальны, INSERT OR IGNORE пропустит уже
+   добавленные строки. source_row начинается с 100000, чтобы не пересекаться
+   с HSK 1 (у него 1–319). */
+
+const SEED_BY_LEVEL = {};
+{
+  let row = 100000;
+  for (const lv of [2, 3, 4, 5, 6]) {
+    SEED_BY_LEVEL[lv] = (LEVEL_WORDS[lv] || []).map((w) => [++row, w[0], w[1], w[2], w[3], lv]);
+  }
+}
+
+let seedReady = false;
+let seedPromise = null;
+
+function ensureSeed(env) {
+  if (seedReady) return Promise.resolve();
+  if (!seedPromise) {
+    seedPromise = doSeed(env)
+      .then(() => { seedReady = true; })
+      .finally(() => { seedPromise = null; });
+  }
+  return seedPromise;
+}
+
+async function doSeed(env) {
+  const { results } = await env.DB.prepare(
+    "SELECT hsk_level AS lv, COUNT(*) AS n FROM words GROUP BY hsk_level"
+  ).all();
+  const counts = {};
+  for (const r of results) counts[r.lv] = r.n;
+  const missing = [2, 3, 4, 5, 6].filter((lv) => (counts[lv] || 0) < SEED_BY_LEVEL[lv].length);
+  if (!missing.length) return;
+  console.log("seeding HSK levels", missing.join(","));
+
+  // D1: не больше 100 связанных параметров на запрос. 16 строк × 6 колонок = 96.
+  const ROWS_PER_STMT = 16;
+  const STMTS_PER_BATCH = 25;
+  for (const lv of missing) {
+    const rows = SEED_BY_LEVEL[lv];
+    let batch = [];
+    for (let i = 0; i < rows.length; i += ROWS_PER_STMT) {
+      const chunk = rows.slice(i, i + ROWS_PER_STMT);
+      const placeholders = chunk.map(() => "(?,?,?,?,?,?)").join(",");
+      const args = [];
+      for (const r of chunk) args.push(...r);
+      batch.push(
+        env.DB.prepare(
+          `INSERT OR IGNORE INTO words(source_row, hanzi, pinyin, meaning_ru, emoji, hsk_level) VALUES ${placeholders}`
+        ).bind(...args)
+      );
+      if (batch.length >= STMTS_PER_BATCH) {
+        await env.DB.batch(batch);
+        batch = [];
+      }
+    }
+    if (batch.length) await env.DB.batch(batch);
+    console.log("seeded HSK", lv, rows.length);
+  }
+}
 
 export default {
   async fetch(req, env, ctx) {
@@ -112,6 +199,7 @@ async function getUser(env, from) {
 /* ---------- Роутинг ---------- */
 
 async function handle(u, env) {
+  await ensureSeed(env);
   if (u.message && u.message.text) {
     const m = u.message;
     const user = await getUser(env, m.from);
@@ -132,13 +220,14 @@ async function handle(u, env) {
 
     switch (a) {
       case "m": return screenMenu(env, c, user);
-      case "l": return screenPacks(env, c, user);
-      case "p": return screenPack(env, c, user, n);
-      case "c": return screenCard(env, c, n, Number(p[1]), false);
-      case "r": return screenCard(env, c, n, Number(p[1]), true);
-      case "k": return answerCard(env, c, user, n, Number(p[1]), p[2] === "1");
-      case "q": return screenQuiz(env, c, user, n);
-      case "a": return answerQuiz(env, c, user, n, Number(p[1]), Number(p[2]), Number(p[3]));
+      case "l": return screenLevels(env, c, user);
+      case "g": return screenPacks(env, c, user, Number(p[0]));
+      case "p": return screenPack(env, c, user, Number(p[0]), Number(p[1]));
+      case "c": return screenCard(env, c, Number(p[0]), Number(p[1]), Number(p[2]), false);
+      case "r": return screenCard(env, c, Number(p[0]), Number(p[1]), Number(p[2]), true);
+      case "k": return answerCard(env, c, user, Number(p[0]), Number(p[1]), Number(p[2]), p[3] === "1");
+      case "q": return screenQuiz(env, c, user, Number(p[0]) || 0, Number(p[1]) || 0);
+      case "a": return answerQuiz(env, c, user, Number(p[0]), Number(p[1]), Number(p[2]), Number(p[3]), Number(p[4]));
       case "s": return screenProgress(env, c, user);
       default: return screenMenu(env, c, user);
     }
@@ -149,11 +238,11 @@ async function handle(u, env) {
 
 async function screenMenu(env, c, user) {
   const name = esc(user.first_name || "друг");
-  const text = `你好, <b>${name}</b>! 👋\n\nЯ помогу выучить китайские слова курса HSK 1.\nВыбери, с чего начнём:`;
+  const text = `你好, <b>${name}</b>! 👋\n\nЯ помогу выучить китайские слова курса HSK 1–6.\nВыбери, с чего начнём:`;
   return show(env, c, text, [
     [{ text: "🎮 Мини-приложение", web_app: { url: `${ORIGIN}/app` } }],
     [btn("📚 Учить слова", "l")],
-    [btn("🔁 Повторение", "q:0")],
+    [btn("🔁 Повторение", "q:0:0")],
     [btn("📊 Мой прогресс", "s")],
   ]);
 }
@@ -162,85 +251,120 @@ async function totalWords(env) {
   return (await env.DB.prepare("SELECT COUNT(*) n FROM words").first()).n;
 }
 
-async function screenPacks(env, c, user) {
-  const total = await totalWords(env);
+async function levelStats(env, user) {
+  const { results } = await env.DB.prepare(
+    `SELECT w.hsk_level lv, COUNT(*) total,
+            COALESCE(SUM(CASE WHEN uw.status='known' THEN 1 ELSE 0 END),0) known
+     FROM words w
+     LEFT JOIN user_words uw ON uw.word_id=w.id AND uw.user_id=?
+     GROUP BY w.hsk_level ORDER BY w.hsk_level`
+  ).bind(user.id).all();
+  return results;
+}
+
+async function screenLevels(env, c, user) {
+  const stats = await levelStats(env, user);
+  const by = {};
+  for (const s of stats) by[s.lv] = s;
+  const rows = [];
+  for (const lv of HSK_LEVELS) {
+    const s = by[lv];
+    if (!s || !s.total) continue;
+    rows.push([btn(`HSK ${lv} · ${s.total} слов${s.known ? ` · выучено ${s.known}` : ""}`, `g:${lv}`)]);
+  }
+  rows.push([btn("« В меню", "m")]);
+  return show(env, c, "📚 <b>Выбери уровень HSK</b>\n\nВ HSK 2–6 показаны только новые слова — то, чего ещё не было в HSK 1.", rows);
+}
+
+async function screenPacks(env, c, user, lv) {
+  if (!HSK_LEVELS.includes(lv)) return screenLevels(env, c, user);
+  const total = (await env.DB.prepare("SELECT COUNT(*) n FROM words WHERE hsk_level=?").bind(lv).first()).n;
+  if (!total) return screenLevels(env, c, user);
   const packs = Math.ceil(total / PACK);
   const rows = [];
   let row = [];
   for (let i = 1; i <= packs; i++) {
     const from = (i - 1) * PACK + 1;
     const to = Math.min(i * PACK, total);
-    row.push(btn(`${from}–${to}`, `p:${i}`));
+    row.push(btn(`${from}–${to}`, `p:${lv}:${i}`));
     if (row.length === 3) { rows.push(row); row = []; }
   }
   if (row.length) rows.push(row);
-  rows.push([btn("« В меню", "m")]);
-  return show(env, c, "📚 <b>Наборы слов</b>\nВыбери набор:", rows);
+  rows.push([btn("« К уровням", "l")]);
+  return show(env, c, `📚 <b>HSK ${lv} · наборы слов</b>\nВсего слов: ${total}. Выбери набор:`, rows);
 }
 
-async function packWords(env, n) {
-  const from = (n - 1) * PACK + 1, to = n * PACK;
+async function packWords(env, lv, n) {
   const { results } = await env.DB.prepare(
-    "SELECT * FROM words WHERE source_row BETWEEN ? AND ? ORDER BY source_row"
-  ).bind(from, to).all();
+    "SELECT * FROM words WHERE hsk_level=? ORDER BY source_row LIMIT ? OFFSET ?"
+  ).bind(lv, PACK, Math.max(0, (n - 1) * PACK)).all();
   return results;
 }
 
-async function screenPack(env, c, user, n) {
-  const words = await packWords(env, n);
-  if (!words.length) return screenPacks(env, c, user);
+async function screenPack(env, c, user, lv, n) {
+  const words = await packWords(env, lv, n);
+  if (!words.length) return screenPacks(env, c, user, lv);
+  const ph = words.map(() => "?").join(",");
   const known = await env.DB.prepare(
-    `SELECT COUNT(*) n FROM user_words uw JOIN words w ON w.id=uw.word_id
-     WHERE uw.user_id=? AND uw.status='known' AND w.source_row BETWEEN ? AND ?`
-  ).bind(user.id, words[0].source_row, words[words.length - 1].source_row).first();
-  const text = `📦 <b>Набор ${n}</b> · слова ${words[0].source_row}–${words[words.length - 1].source_row}\nВыучено: ${known.n} из ${words.length}`;
+    `SELECT COUNT(*) n FROM user_words uw
+     WHERE uw.user_id=? AND uw.status='known' AND uw.word_id IN (${ph})`
+  ).bind(user.id, ...words.map((w) => w.id)).first();
+  const from = (n - 1) * PACK + 1, to = from + words.length - 1;
+  const text = `📦 <b>HSK ${lv} · Набор ${n}</b> · слова ${from}–${to}\nВыучено: ${known.n} из ${words.length}`;
   return show(env, c, text, [
-    [btn("🃏 Карточки", `c:${n}:0`), btn("❓ Тест", `q:${n}`)],
-    [btn("« К наборам", "l")],
+    [btn("🃏 Карточки", `c:${lv}:${n}:0`), btn("❓ Тест", `q:${lv}:${n}`)],
+    [btn("« К наборам", `g:${lv}`)],
   ]);
 }
 
-async function screenCard(env, c, n, i, reveal) {
-  const words = await packWords(env, n);
+async function screenCard(env, c, lv, n, i, reveal) {
+  const words = await packWords(env, lv, n);
   const w = words[i];
   if (!w) {
     return show(env, c, "🎉 <b>Набор пройден!</b>\nТеперь проверь себя в тесте.", [
-      [btn("❓ Тест", `q:${n}`)],
-      [btn("« К набору", `p:${n}`)],
+      [btn("❓ Тест", `q:${lv}:${n}`)],
+      [btn("« К набору", `p:${lv}:${n}`)],
     ]);
   }
-  let text = `🃏 <b>Карточка ${i + 1}/${words.length}</b>\n\n<b>${esc(hz(w.hanzi))}</b> ${esc(w.emoji || "")}`;
+  let text = `🃏 <b>HSK ${lv} · Карточка ${i + 1}/${words.length}</b>\n\n<b>${esc(hz(w.hanzi))}</b> ${esc(w.emoji || "")}`;
   let rows;
   if (reveal) {
     text += `\n${esc(w.pinyin)}\n<i>${esc(w.meaning_ru)}</i>`;
-    rows = [[btn("✅ Знаю", `k:${n}:${i}:1`), btn("🔁 Повторить", `k:${n}:${i}:0`)]];
+    rows = [[btn("✅ Знаю", `k:${lv}:${n}:${i}:1`), btn("🔁 Повторить", `k:${lv}:${n}:${i}:0`)]];
   } else {
     text += "\n\nВспомни перевод и произношение";
-    rows = [[btn("👁 Показать ответ", `r:${n}:${i}`)]];
+    rows = [[btn("👁 Показать ответ", `r:${lv}:${n}:${i}`)]];
   }
-  rows.push([btn("« К набору", `p:${n}`)]);
+  rows.push([btn("« К набору", `p:${lv}:${n}`)]);
   return show(env, c, text, rows);
 }
 
-async function answerCard(env, c, user, n, i, ok) {
-  const words = await packWords(env, n);
+async function answerCard(env, c, user, lv, n, i, ok) {
+  const words = await packWords(env, lv, n);
   const w = words[i];
   if (w) await record(env, user, w.id, ok, ok ? 1 : 0, "card");
-  return screenCard(env, c, n, i + 1, false);
+  return screenCard(env, c, lv, n, i + 1, false);
 }
 
 /* ---------- Тест / повторение ---------- */
 
-async function screenQuiz(env, c, user, n) {
+async function screenQuiz(env, c, user, lv, n) {
   let w;
-  if (n > 0) {
-    w = await env.DB.prepare(
-      `SELECT w.* FROM words w
-       LEFT JOIN user_words uw ON uw.word_id=w.id AND uw.user_id=?
-       WHERE w.source_row BETWEEN ? AND ?
-       ORDER BY COALESCE(uw.recognition_score,0), RANDOM() LIMIT 1`
-    ).bind(user.id, (n - 1) * PACK + 1, n * PACK).first();
+  if (lv > 0 && n > 0) {
+    const words = await packWords(env, lv, n);
+    if (!words.length) return screenPacks(env, c, user, lv);
+    const ids = words.map((x) => x.id);
+    const ph = ids.map(() => "?").join(",");
+    const { results: st } = await env.DB.prepare(
+      `SELECT word_id, recognition_score s FROM user_words WHERE user_id=? AND word_id IN (${ph})`
+    ).bind(user.id, ...ids).all();
+    const scores = new Map(st.map((r) => [r.word_id, r.s]));
+    // weakest words first; shuffle before stable sort, so equal scores come in random order
+    const shuffled = words.slice().sort(() => Math.random() - 0.5);
+    shuffled.sort((a, b) => (scores.get(a.id) || 0) - (scores.get(b.id) || 0));
+    w = shuffled[0];
   } else {
+    lv = 0; n = 0; // повторение идёт по всем уровням
     w = await env.DB.prepare(
       `SELECT w.* FROM user_words uw JOIN words w ON w.id=uw.word_id
        WHERE uw.user_id=? AND uw.next_review_at <= datetime('now')
@@ -256,8 +380,8 @@ async function screenQuiz(env, c, user, n) {
   if (!w) return screenMenu(env, c, user);
 
   const { results: others } = await env.DB.prepare(
-    "SELECT id, hanzi, pinyin, meaning_ru FROM words WHERE id != ? ORDER BY RANDOM() LIMIT 8"
-  ).bind(w.id).all();
+    "SELECT id, hanzi, pinyin, meaning_ru FROM words WHERE id != ? AND hsk_level = ? ORDER BY RANDOM() LIMIT 8"
+  ).bind(w.id, w.hsk_level || 1).all();
   const seen = new Set([w.meaning_ru]);
   const distractors = [];
   for (const o of others) {
@@ -273,13 +397,14 @@ async function screenQuiz(env, c, user, n) {
     ? `❓ Что означает <b>${esc(hz(w.hanzi))}</b>?`
     : `❓ Как по-китайски: <b>${esc(w.meaning_ru)}</b>?`;
   const rows = options.map((o) => [
-    btn(t === 0 ? cut(o.meaning_ru, 45) : cut(`${hz(o.hanzi)} · ${o.pinyin}`, 45), `a:${n}:${w.id}:${o.id}:${t}`),
+    btn(t === 0 ? cut(o.meaning_ru, 45) : cut(`${hz(o.hanzi)} · ${o.pinyin}`, 45), `a:${lv}:${n}:${w.id}:${o.id}:${t}`),
   ]);
-  rows.push([btn("« Назад", n > 0 ? `p:${n}` : "m")]);
-  return show(env, c, (n === 0 ? "🔁 <b>Повторение</b>\n\n" : "") + question, rows);
+  rows.push([btn("« Назад", n > 0 ? `p:${lv}:${n}` : "m")]);
+  const prefix = n > 0 ? `HSK ${lv} · Набор ${n}\n\n` : "🔁 <b>Повторение</b>\n\n";
+  return show(env, c, prefix + question, rows);
 }
 
-async function answerQuiz(env, c, user, n, wid, chosen, t) {
+async function answerQuiz(env, c, user, lv, n, wid, chosen, t) {
   const w = await env.DB.prepare("SELECT * FROM words WHERE id=?").bind(wid).first();
   if (!w) return screenMenu(env, c, user);
   const ok = wid === chosen;
@@ -288,8 +413,8 @@ async function answerQuiz(env, c, user, n, wid, chosen, t) {
   const head = ok ? `✅ <b>Верно!</b> +${xp} XP` : "❌ <b>Неверно</b>";
   const text = `${head}\n\n<b>${esc(hz(w.hanzi))}</b> ${esc(w.emoji || "")}\n${esc(w.pinyin)} — <i>${esc(w.meaning_ru)}</i>`;
   return show(env, c, text, [
-    [btn("▶ Дальше", `q:${n}`)],
-    [btn("« Назад", n > 0 ? `p:${n}` : "m")],
+    [btn("▶ Дальше", `q:${lv}:${n}`)],
+    [btn("« Назад", n > 0 ? `p:${lv}:${n}` : "m")],
   ]);
 }
 
@@ -346,6 +471,8 @@ async function screenProgress(env, c, user) {
   const total = await totalWords(env);
   const answers = s.ok + s.bad;
   const acc = answers ? Math.round((s.ok / answers) * 100) : 0;
+  const lvStats = await levelStats(env, user);
+  const byLevel = lvStats.filter((r) => r.total).map((r) => `HSK ${r.lv}: ${r.known}/${r.total}`).join(" · ");
   const text =
     `📊 <b>Мой прогресс</b>\n\n` +
     `⭐ XP: <b>${u.xp}</b>\n` +
@@ -353,9 +480,10 @@ async function screenProgress(env, c, user) {
     `📖 Слов начато: <b>${s.total}</b> из ${total}\n` +
     `✅ Выучено: <b>${s.known}</b>\n` +
     `🔁 Ждут повторения: <b>${s.due}</b>\n` +
-    `🎯 Точность ответов: <b>${acc}%</b>`;
+    `🎯 Точность ответов: <b>${acc}%</b>` +
+    (byLevel ? `\n\n📚 По уровням:\n${byLevel}` : "");
   return show(env, c, text, [
-    [btn("🔁 Повторение", "q:0")],
+    [btn("🔁 Повторение", "q:0:0")],
     [btn("« В меню", "m")],
   ]);
 }
@@ -394,11 +522,24 @@ async function verifyInitData(initData, token) {
 
 async function apiRoute(req, url, env) {
   if (url.pathname === "/api/words" && req.method === "GET") {
+    await ensureSeed(env);
     const { results } = await env.DB.prepare(
-      "SELECT id, source_row, hanzi, pinyin, meaning_ru, emoji FROM words ORDER BY source_row"
+      "SELECT id, source_row, hanzi, pinyin, meaning_ru, emoji, hsk_level FROM words ORDER BY source_row"
     ).all();
-    const withLessons = results.map((w) => ({ ...w, lessons: LESSONS[hz(w.hanzi)] || [] }));
+    const withLessons = results.map((w) => {
+      const level = Number(w.hsk_level) || 1;
+      const lessons = level > 1 ? (NEW_LESSONS.get(w.hanzi) || []) : (LESSONS[hz(w.hanzi)] || []);
+      return {
+        id: w.id, source_row: w.source_row, hanzi: w.hanzi, pinyin: w.pinyin,
+        meaning_ru: w.meaning_ru, emoji: w.emoji, level, lessons,
+      };
+    });
     return new Response(JSON.stringify(withLessons), {
+      headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=300" },
+    });
+  }
+  if (url.pathname === "/api/content" && req.method === "GET") {
+    return new Response(CONTENT_JSON, {
       headers: { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=300" },
     });
   }
@@ -428,7 +569,7 @@ async function apiRoute(req, url, env) {
   return jsonResp({ error: "not found" }, 404);
 }
 
-const GAMES = ["mix", "word", "meaning", "picture", "match", "memory", "build", "learn", "review"];
+const GAMES = ["mix", "word", "meaning", "picture", "match", "memory", "build", "learn", "review", "gap", "dialogue"];
 
 // Записать результаты раунда: оценки слов, интервалы повторения, XP, статистика дня.
 // Всё сделано в нескольких запросах (у D1 есть лимит запросов на один вызов воркера).
