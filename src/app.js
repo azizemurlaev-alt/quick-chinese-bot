@@ -164,6 +164,29 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
 .fc .exr{font-size:15px;color:var(--muted);line-height:1.4}
 .sheet .wdetail{margin:12px 0;padding:12px;background:var(--bg);border-radius:14px;text-align:left}
 .ph.ex .phz{font-size:21px;line-height:1.55}
+.today{background:var(--card);border-radius:22px;padding:15px 15px 13px;margin:4px 0 14px;box-shadow:var(--sh)}
+.today .thead{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.today .tk{font-size:11px;font-weight:800;color:var(--accent);letter-spacing:.6px;line-height:1.3}
+.today .tn{font-size:30px;font-weight:800;line-height:1.1;margin-top:2px}
+.today .tn small{font-size:13px;color:var(--muted);font-weight:600}
+.today .tstate{font-size:12.5px;color:var(--muted);font-weight:600;text-align:right;padding-top:3px}
+.today .tprog{height:8px;background:var(--line);border-radius:8px;overflow:hidden;margin:9px 0 7px}
+.today .tprog i{display:block;height:100%;background:var(--ok);border-radius:8px}
+.today .tmeta{display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;color:var(--muted);font-size:12px;margin-bottom:11px}
+.today .btn{padding:13px}
+.today .goals{display:flex;align-items:center;gap:6px;margin:8px 0 2px;font-size:12px}
+.today .goalchip{min-width:35px;padding:5px 8px;border-radius:10px;background:var(--bg);color:var(--muted);font-size:12.5px;font-weight:700;text-align:center}
+.today .goalchip.on{background:var(--accent);color:#fff}
+.today .tquick{display:block;width:100%;margin-top:5px;padding:10px 8px;border-radius:12px;background:var(--accent-bg);color:var(--accent);font-size:13.5px;font-weight:700;text-align:center}
+.today .tcols{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.today .daycard,.today .garden{background:var(--bg);border-radius:14px;padding:10px 11px;text-align:left;min-width:0}
+.today .dayword{font-size:29px;font-weight:800;line-height:1.25;margin:3px 0 1px}
+.today .garden .gbar{display:flex;height:8px;background:var(--line);border-radius:8px;overflow:hidden;margin:7px 0 6px}
+.today .garden .gbar i{display:block;height:100%}
+.today .garden .gk{background:var(--ok)}.today .garden .gm{background:var(--accent)}.today .garden .gl{background:var(--warn)}
+.today .glegend{display:flex;flex-direction:column;gap:2px;color:var(--muted);font-size:11.5px;line-height:1.35}
+.today .glegend b{color:var(--text);font-weight:700}
+.stars{font-size:28px;line-height:1.2;letter-spacing:3px;color:#f5a623;margin-bottom:3px}
 </style>
 </head>
 <body>
@@ -174,7 +197,8 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
   var tg = window.Telegram && window.Telegram.WebApp;
   var app = document.getElementById('app');
   var BAD_EMOJI = ['❓', '💬', '➕', '❌', '🔗', '🔢', '◐', '↔️', '📏', '📍', '🔤', '🔹'];
-  var S = { words: [], byId: {}, byHz: {}, scores: {}, due: {}, user: null, lesson: 0, level: 1, tab: 'course', cur: 0, lw: {}, lessons: [], content: { phrases: [], qa: [], gaps: [] }, titles: {} };
+  var S = { words: [], byId: {}, byHz: {}, scores: {}, due: {}, user: null, lesson: 0, level: 1, tab: 'course', cur: 0, lw: {}, lessons: [], content: { phrases: [], qa: [], gaps: [] }, titles: {},
+    today: { words: 0, answers: 0, correct: 0, xp: 0 }, goal: 15 };
 
   /* ---------- helpers ---------- */
   function add(el, c) {
@@ -240,6 +264,7 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
     return api('/api/progress', { game: game, results: results, bonus_xp: bonus || 0 })
       .then(function (r) {
         if (r.user) S.user = r.user;
+        if (r.today) S.today = r.today;
         if (r.scores) for (var k in r.scores) { S.scores[k] = r.scores[k]; delete S.due[k]; }
         return r;
       }).catch(function () { return null; });
@@ -270,10 +295,11 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
       if (nav.level >= 1 && nav.level <= 6 && S.words.some(function (w) { return w.lv === nav.level; })) S.level = nav.level;
       if (nav.tab && ['course', 'practice', 'words', 'me'].indexOf(nav.tab) >= 0) S.tab = nav.tab;
       if (nav.lesson && S.words.some(function (w) { return w.lv === S.level && w.ls.indexOf(nav.lesson) >= 0; })) S.lesson = nav.lesson;
+      try { var g = parseInt(localStorage.getItem('qc_goal'), 10); if ([10, 15, 20, 30].indexOf(g) >= 0) S.goal = g; } catch (e) {}
       recompute();
       if (online()) {
         return api('/api/me', {}).then(function (me) {
-          S.user = me.user; S.scores = me.scores || {};
+          S.user = me.user; S.scores = me.scores || {}; if (me.today) S.today = me.today;
           (me.due || []).forEach(function (id) { S.due[id] = true; });
         }).catch(function () {});
       }
@@ -346,6 +372,109 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
   function titleRow(text) { return h('div', { class: 'stats' }, h('h1', {}, text), h('div', {}, pills())); }
   function dueCount() { return Object.keys(S.due).length; }
 
+  /* ---------- «Сегодня» в духе @HSK_cards_bot: цель, план, сад памяти, карточка дня ---------- */
+  function setGoal(n) { S.goal = n; try { localStorage.setItem('qc_goal', String(n)); } catch (e) {} tabCourse(); }
+  function weakWords() {
+    return S.words.filter(function (w) { var s = S.scores[w.id]; return s != null && s < 3; });
+  }
+  function memoryStats(lv) {
+    var r = { total: 0, known: 0, remember: 0, learning: 0, fresh: 0 };
+    S.words.forEach(function (w) {
+      if (w.lv !== lv) return;
+      r.total++;
+      var s = S.scores[w.id];
+      if (s == null) r.fresh++;
+      else if (s >= 4) r.known++;
+      else if (s === 3) r.remember++;
+      else r.learning++;
+    });
+    return r;
+  }
+  function dailyWord(lv) {
+    var arr = S.words.filter(function (w) { return w.lv === lv; });
+    if (!arr.length) return null;
+    var d = new Date(), key = d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate() + lv * 97, hsh = 0;
+    while (key > 0) { hsh = (hsh * 31 + (key % 10)) >>> 0; key = Math.floor(key / 10); }
+    return arr[hsh % arr.length];
+  }
+  function buildTodayPlan() {
+    var due = shuffle(S.words.filter(function (w) { return S.due[w.id]; })).sort(function (a, b) { return bucket(a) - bucket(b); });
+    var need = Math.max((S.goal || 15) - (Number(S.today.words) || 0), 0);
+    var target = need > 0 ? need : 5;
+    var fresh = S.words.filter(function (w) { return w.lv === S.level && S.scores[w.id] == null; });
+    fresh = fresh.slice().sort(function (a, b) {
+      var al = a.ls[0] || 99, bl = b.ls[0] || 99;
+      var ad = Math.abs(al - (S.cur || 1)), bd = Math.abs(bl - (S.cur || 1));
+      return ad - bd || al - bl;
+    });
+    var extra = fresh.slice(0, Math.max(0, target - due.length));
+    if (!due.length && !extra.length) extra = weakWords().slice(0, Math.min(target, weakWords().length));
+    return { due: due, fresh: extra, all: due.concat(extra), need: need, target: target };
+  }
+  function startTodayPlan() {
+    var plan = buildTodayPlan();
+    if (!plan.all.length) { toast('На сегодня всё! Можно потренировать слабые слова.'); return; }
+    runQuiz('План на сегодня · HSK ' + S.level, 'today', shuffle(plan.all).map(mixQ), startTodayPlan);
+  }
+  function startWeakWords() {
+    var ws = weakWords();
+    if (!ws.length) { toast('Слабых слов пока нет — так держать!'); return; }
+    runQuiz('Слабые слова', 'weak', shuffle(ws).map(mixQ), startWeakWords);
+  }
+  function startOpenedQuiz() {
+    var ws = S.words.filter(function (w) { return w.lv === S.level && S.scores[w.id] != null; });
+    if (!ws.length) { toast('Сначала открой несколько слов в HSK ' + S.level); return; }
+    runQuiz('Быстрая викторина · HSK ' + S.level, 'opened', shuffle(ws).map(mixQ), startOpenedQuiz);
+  }
+  function roundStars(results) {
+    if (!results || !results.length) return null;
+    var good = results.filter(function (x) { return x.ok; }).length, p = good / results.length;
+    var n = p >= 1 ? 5 : (p >= 0.85 ? 4 : (p >= 0.7 ? 3 : (p >= 0.5 ? 2 : 1)));
+    return { n: n, text: '★★★★★'.slice(0, n) + '☆☆☆☆☆'.slice(0, 5 - n), pct: Math.round(p * 100) };
+  }
+  function startMistakes(words) {
+    if (!words.length) return;
+    runQuiz('Работа над ошибками', 'review', shuffle(words).map(mixQ), function () { startMistakes(words); });
+  }
+  function todayBlock() {
+    var done = Number(S.today && S.today.words) || 0, goal = S.goal || 15;
+    var goalPct = Math.min(100, Math.round(done / goal * 100));
+    var plan = buildTodayPlan(), stats = memoryStats(S.level), weak = weakWords(), wd = dailyWord(S.level);
+    var answers = Number(S.today && S.today.answers) || 0;
+    var correct = Number(S.today && S.today.correct) || 0;
+    var goalDone = done >= goal;
+    var btnLabel = !plan.all.length ? 'На сегодня всё ✓' :
+      (goalDone ? 'Позаниматься ещё · ' : '▶ Начать день · ') + plan.all.length + ' ' + plural(plan.all.length, 'слово', 'слова', 'слов');
+    var goals = h('div', { class: 'goals' }, h('span', { class: 'muted' }, 'Цель дня: '),
+      [10, 15, 20, 30].map(function (n) {
+        return h('button', { class: 'goalchip' + (n === goal ? ' on' : ''), on: { click: function () { setGoal(n); } } }, String(n));
+      }));
+    var day = wd ? h('button', { class: 'daycard', on: { click: function () { showWord(wd); } } },
+      h('div', { class: 'tk' }, 'КАРТОЧКА ДНЯ'), h('div', { class: 'dayword' }, wd.hz),
+      h('div', { class: 'muted', style: 'font-size:12px' }, wd.py),
+      h('div', { style: 'font-size:12.5px;font-weight:600;margin-top:2px;line-height:1.3' }, cut(wd.ru, 30))) : null;
+    var garden = h('div', { class: 'garden' },
+      h('div', { class: 'tk' }, 'САД ПАМЯТИ · HSK ' + S.level),
+      h('div', { class: 'gbar' },
+        stats.known ? h('i', { class: 'gk', style: 'width:' + (stats.known / stats.total * 100) + '%' }) : null,
+        stats.remember ? h('i', { class: 'gm', style: 'width:' + (stats.remember / stats.total * 100) + '%' }) : null,
+        stats.learning ? h('i', { class: 'gl', style: 'width:' + (stats.learning / stats.total * 100) + '%' }) : null),
+      h('div', { class: 'glegend' },
+        h('span', {}, h('b', {}, 'Выучено ' + stats.known)),
+        h('span', {}, h('b', {}, 'Помню ' + stats.remember)),
+        h('span', {}, h('b', {}, 'Учу ' + stats.learning)),
+        h('span', {}, 'Новые · ' + stats.fresh)));
+    return h('div', { class: 'today' },
+      h('div', { class: 'thead' }, h('div', {}, h('div', { class: 'tk' }, 'СЕГОДНЯ'), h('div', { class: 'tn' }, done + ' / ' + goal, h('small', {}, ' слов'))),
+        h('div', { class: 'tstate' }, goalDone ? 'Цель выполнена ✓' : 'Осталось ' + (goal - done))),
+      h('div', { class: 'tprog' }, h('i', { style: 'width:' + goalPct + '%' })),
+      h('div', { class: 'tmeta' }, h('span', {}, answers ? ('Ответов: ' + answers + ' · точность ' + Math.round(correct / answers * 100) + '%') : 'Сегодня ещё не было ответов'), h('span', {}, '+' + (Number(S.today && S.today.xp) || 0) + ' XP')),
+      h('button', { class: 'btn primary', disabled: !plan.all.length, on: { click: startTodayPlan } }, btnLabel),
+      goals,
+      weak.length ? h('button', { class: 'tquick', on: { click: startWeakWords } }, '🎯 Слабые слова · ' + weak.length) : null,
+      h('div', { class: 'tcols' }, day, garden));
+  }
+
   function scopeBar(after) {
     var chips = h('div', { class: 'chips' }), els = [];
     function chip(label, val) {
@@ -413,15 +542,16 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
     var openedBlock = h('div', { class: 'opened' + (opened.length ? '' : ' empty') },
       h('div', { class: 'oh' }, h('b', {}, 'Открытые слова'), h('span', { class: 'muted' }, opened.length + ' из ' + allLevel.length)),
       opened.length
-        ? h('div', { class: 'owords' }, opened.map(function (w) {
+        ? [h('div', { class: 'owords' }, opened.map(function (w) {
             return h('button', { class: 'ow', title: w.py + ' — ' + w.ru, on: { click: function () { showWord(w); } } }, w.hz);
-          }))
+          })),
+          h('button', { class: 'btn primary', style: 'margin-top:10px;padding:11px 12px;font-size:14px', on: { click: startOpenedQuiz } },
+            '⚡ Быстрая викторина · ' + opened.length + ' ' + plural(opened.length, 'слово', 'слова', 'слов'))]
         : h('div', { class: 'muted', style: 'font-size:13px;line-height:1.4' }, 'Слова, которые ты изучаешь или повторяешь, появятся здесь.'));
     var list = h('div', {}, S.lessons.map(lessonCard));
-    render(h('div', {}, top, openedBlock,
+    render(h('div', {}, top, todayBlock(), openedBlock,
       d ? h('button', { class: 'btn rev', on: { click: startReview } }, '🔁  Пора повторить · ' + d + ' ' + plural(d, 'слово', 'слова', 'слов')) : null,
       list), true);
-    var c = app.querySelector('.lc.cur'); if (c && c.scrollIntoView) c.scrollIntoView({ block: 'center' });
   }
 
   /* --- Практика --- */
@@ -503,12 +633,19 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
     submit(game, results, bonus).then(function (r) {
       var good = results.filter(function (x) { return x.ok; }).length;
       var main = note || (results.length ? good + ' / ' + results.length : 'Готово');
+      var stars = roundStars(results);
+      var seenWrong = {}, wrongWords = [];
+      results.forEach(function (x) { if (!x.ok && !seenWrong[x.id] && S.byId[x.id]) { seenWrong[x.id] = 1; wrongWords.push(S.byId[x.id]); } });
       render(h('div', { class: 'center' },
         h('div', { class: 'big' }, results.length && good === results.length || !results.length ? '🎉' : '👍'),
         h('h2', {}, title),
-        h('div', { class: 'sum' }, h('div', { class: 'sc' }, main),
+        h('div', { class: 'sum' }, stars ? h('div', { class: 'stars' }, stars.text) : null,
+          stars ? h('div', { class: 'muted', style: 'font-size:13px;margin-bottom:4px' }, stars.pct + '% точности') : null,
+          h('div', { class: 'sc' }, main),
           r ? h('div', { class: 'muted' }, '+' + r.gained + ' XP') : h('div', { class: 'muted' }, online() ? 'Не удалось сохранить прогресс' : 'Прогресс не сохраняется вне Telegram')),
         h('button', { class: 'btn primary', on: { click: again } }, 'Ещё раз'),
+        wrongWords.length ? h('div', { style: 'height:10px' }) : null,
+        wrongWords.length ? h('button', { class: 'btn', on: { click: function () { startMistakes(wrongWords); } } }, '↻ Повторить ошибки · ' + wrongWords.length) : null,
         h('div', { style: 'height:10px' }),
         h('button', { class: 'btn', on: { click: home } }, 'В меню')
       ));
@@ -542,7 +679,12 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
       sent += rest.length;
       submit(game, rest);
     }
-    function closeQuiz() { if (endless) { var n = results.length - sent; flush(); if (n > 0) toast('Сохранено: ' + results.length + ' ' + plural(results.length, 'ответ', 'ответа', 'ответов')); } home(); }
+    function closeQuiz() {
+      var n = results.length - sent;
+      if (endless) { flush(); if (n > 0) toast('Сохранено: ' + results.length + ' ' + plural(results.length, 'ответ', 'ответа', 'ответов')); }
+      else if (n > 0) submit(game, results, 0);
+      home();
+    }
     function draw() {
       var q = qs[i], w = q.w;
       var prompt;
@@ -866,7 +1008,7 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
   /* ---------- word detail ---------- */
   function showWord(w) {
     var s = S.scores[w.id];
-    var st = s == null ? 'Новое слово' : (s >= 4 ? 'Выучено ✓' : 'В процессе: ' + s + ' из 5');
+    var st = s == null ? 'Новое слово' : (s >= 4 ? 'Выучено ✓' : (s === 3 ? 'Помню · закрепляю' : 'Учу · ' + s + ' из 5'));
     var ov = h('div', { class: 'ov', on: { click: function (e) { if (e.target === ov) ov.remove(); } } },
       h('div', { class: 'sheet' },
         h('div', { class: 'hzx' }, w.hz), h('div', { class: 'py2' }, w.py), h('div', { class: 'ru2' }, w.ru),

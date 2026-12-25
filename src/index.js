@@ -591,7 +591,8 @@ async function apiRoute(req, url, env) {
     const scores = {};
     const due = [];
     for (const r of results) { scores[r.word_id] = r.s; if (r.due) due.push(r.word_id); }
-    return jsonResp({ user: { name: user.first_name, xp: user.xp, streak: user.streak }, scores, due });
+    const t = await todayStats(env, user.id);
+    return jsonResp({ user: { name: user.first_name, xp: user.xp, streak: user.streak }, scores, due, today: t });
   }
 
   if (url.pathname === "/api/progress") {
@@ -601,7 +602,7 @@ async function apiRoute(req, url, env) {
   return jsonResp({ error: "not found" }, 404);
 }
 
-const GAMES = ["mix", "word", "meaning", "picture", "match", "memory", "build", "learn", "review", "gap", "dialogue"];
+const GAMES = ["mix", "word", "meaning", "picture", "match", "memory", "build", "learn", "review", "gap", "dialogue", "today", "weak", "opened"];
 
 // Записать результаты раунда: оценки слов, интервалы повторения, XP, статистика дня.
 // Всё сделано в нескольких запросах (у D1 есть лимит запросов на один вызов воркера).
@@ -698,5 +699,17 @@ async function applyProgress(env, user, body) {
   const u = await env.DB.prepare("SELECT xp, streak FROM users WHERE id=?").bind(user.id).first();
   const scores = {};
   for (const [id, st] of state) scores[id] = st.score;
-  return { gained, scores, user: { name: user.first_name, xp: u.xp, streak: u.streak } };
+  return { gained, scores, user: { name: user.first_name, xp: u.xp, streak: u.streak }, today: await todayStats(env, user.id) };
+}
+
+// Дневная статистика для блока «Сегодня»: уникальные слова за сегодня,
+// количество ответов и правильных, плюс XP из user_daily_stats.
+async function todayStats(env, userId) {
+  const t = await env.DB.prepare(
+    "SELECT COUNT(DISTINCT word_id) w, COUNT(*) a, COALESCE(SUM(is_correct),0) c FROM user_word_events WHERE user_id=? AND date(created_at)=date('now')"
+  ).bind(userId).first();
+  const d = await env.DB.prepare(
+    "SELECT xp_earned xp FROM user_daily_stats WHERE user_id=? AND stat_date=date('now')"
+  ).bind(userId).first();
+  return { words: Number(t && t.w) || 0, answers: Number(t && t.a) || 0, correct: Number(t && t.c) || 0, xp: Number(d && d.xp) || 0 };
 }
