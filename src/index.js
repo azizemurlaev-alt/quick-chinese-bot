@@ -5,17 +5,20 @@ import APP_HTML from "./app.js";
 import LESSONS from "./lessons.js";
 import CONTENT_HSK1 from "./content.js";
 import CONTENT_MORE from "./content_more.js";
-import LEVEL_WORDS from "./vocab.js";
+import LEVEL_WORDS, { LESSON_TITLES } from "./vocab.js";
 
 const PACK = 20; // слов в одном наборе
 let ORIGIN = ""; // адрес воркера, нужен для кнопки мини-приложения
 const INTERVAL_MIN = [10, 1440, 2880, 5760, 10080, 20160]; // по рекорду 0..5: 10 мин, 1, 2, 4, 7, 14 дней
 const HSK_LEVELS = [1, 2, 3, 4, 5, 6];
 
-// Уроки новых слов: иероглиф → [номер урока]. У HSK 1 уроки лежат в lessons.js.
-const NEW_LESSONS = new Map();
-for (const words of Object.values(LEVEL_WORDS)) {
-  for (const w of words) NEW_LESSONS.set(w[0], [w[4]]);
+// Уроки новых слов: уровень → (иероглиф → [номер урока]). У HSK 1 уроки лежат в lessons.js.
+// HSK 3.0-курс может повторять слово в разных уровнях (повторение), поэтому ключ — пара уровень+слово.
+const NEW_LESSONS = {};
+for (const [lv, words] of Object.entries(LEVEL_WORDS)) {
+  const m = new Map();
+  for (const w of words) m.set(w[0], [w[4]]);
+  NEW_LESSONS[lv] = m;
 }
 
 /* ---------- Контент: фразы, диалоги, пропуски ---------- */
@@ -29,20 +32,28 @@ const CONTENT = (() => {
   }
   return out;
 })();
-const CONTENT_JSON = JSON.stringify(CONTENT);
+const CONTENT_JSON = JSON.stringify({ ...CONTENT, lesson_titles: LESSON_TITLES });
 
-/* ---------- Автозаполнение D1 словами HSK 2–6 ----------
-   Пользователю не нужно руками запускать SQL: при первом /api/words или
-   обращении к боту воркер сам добавит недостающие слова. Повторный запуск
-   безопасен: source_row и hanzi уникальны, INSERT OR IGNORE пропустит уже
-   добавленные строки. source_row начинается с 100000, чтобы не пересекаться
-   с HSK 1 (у него 1–319). */
+/* ---------- Замена курса HSK 2–6 на HSK 3.0 ----------
+   Старые списки HSK 2.0 (source_row 100000+) удаляются вместе с прогрессом
+   по ним; HSK 1 (id 1–319) и прогресс HSK 1 не трогаем. Новые слова курса
+   HSK 3.0 (@newsilkroad_bot) получают source_row с 200000.
+   В курсе HSK 3.0 слово может повторяться на нескольких уровнях, а в D1
+   hanzi уникален. Поэтому к служебному hanzi в БД добавляются невидимые
+   U+200B (по числу уровня-1), а API и приложение их убирают. */
 
+const VOCAB_VERSION = "hsk30-2026-12";
+const EXTRA_COLS = [
+  ["pos", "TEXT"], ["example_zh", "TEXT"], ["example_pinyin", "TEXT"], ["example_ru", "TEXT"],
+];
 const SEED_BY_LEVEL = {};
 {
-  let row = 100000;
+  let row = 200000;
   for (const lv of [2, 3, 4, 5, 6]) {
-    SEED_BY_LEVEL[lv] = (LEVEL_WORDS[lv] || []).map((w) => [++row, w[0], w[1], w[2], w[3], lv]);
+    SEED_BY_LEVEL[lv] = (LEVEL_WORDS[lv] || []).map((w) => {
+      const storedHanzi = w[0] + "\u200b".repeat(lv - 1);
+      return [++row, storedHanzi, w[1], w[2], "", lv, w[5] || "", w[6] || "", w[7] || "", w[8] || ""];
+    });
   }
 }
 
@@ -60,29 +71,43 @@ function ensureSeed(env) {
 }
 
 async function doSeed(env) {
-  const { results } = await env.DB.prepare(
-    "SELECT hsk_level AS lv, COUNT(*) AS n FROM words GROUP BY hsk_level"
-  ).all();
-  const counts = {};
-  for (const r of results) counts[r.lv] = r.n;
-  const missing = [2, 3, 4, 5, 6].filter((lv) => (counts[lv] || 0) < SEED_BY_LEVEL[lv].length);
-  if (!missing.length) return;
-  console.log("seeding HSK levels", missing.join(","));
+  const info = (await env.DB.prepare("PRAGMA table_info(words)").all()).results || [];
+  const haveCols = new Set(info.map((c) => c.name));
+  for (const [name, type] of EXTRA_COLS) {
+    if (!haveCols.has(name)) await env.DB.prepare(`ALTER TABLE words ADD COLUMN ${name} ${type}`).run();
+  }
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS app_meta (key TEXT PRIMARY KEY, value TEXT)").run();
+  const expected = [319, 214, 533, 997, 1595, 1794];
+  const ver = await env.DB.prepare("SELECT value FROM app_meta WHERE key='vocab_version'").first();
+  if (ver && ver.value === VOCAB_VERSION) {
+    const cur = await env.DB.prepare("SELECT hsk_level lv, COUNT(*) n FROM words GROUP BY hsk_level ORDER BY hsk_level").all();
+    if (cur.results.length === 6 && cur.results.every((r, i) => Number(r.n) === expected[i])) return;
+  }
+  console.log("migrating vocabulary to", VOCAB_VERSION);
 
-  // D1: не больше 100 связанных параметров на запрос. 16 строк × 6 колонок = 96.
-  const ROWS_PER_STMT = 16;
+  // Убираем старый курс HSK 2.0 и его прогресс. HSK 1 не затрагивается.
+  for (const tbl of ["user_word_events", "user_favorites", "attempts", "user_words",
+    "course_unit_words", "word_examples", "word_components", "collocations", "exercises"]) {
+    try {
+      await env.DB.prepare(`DELETE FROM ${tbl} WHERE word_id IN (SELECT id FROM words WHERE hsk_level BETWEEN 2 AND 6)`).run();
+    } catch (e) { console.error("skip cleanup", tbl, e && e.message); }
+  }
+  await env.DB.prepare("DELETE FROM words WHERE hsk_level BETWEEN 2 AND 6").run();
+
+  // D1: не больше 100 связанных параметров на запрос. 8 строк × 10 колонок = 80.
+  const ROWS_PER_STMT = 8;
   const STMTS_PER_BATCH = 25;
-  for (const lv of missing) {
+  for (const lv of [2, 3, 4, 5, 6]) {
     const rows = SEED_BY_LEVEL[lv];
     let batch = [];
     for (let i = 0; i < rows.length; i += ROWS_PER_STMT) {
       const chunk = rows.slice(i, i + ROWS_PER_STMT);
-      const placeholders = chunk.map(() => "(?,?,?,?,?,?)").join(",");
+      const placeholders = chunk.map(() => "(?,?,?,?,?,?,?,?,?,?)").join(",");
       const args = [];
       for (const r of chunk) args.push(...r);
       batch.push(
         env.DB.prepare(
-          `INSERT OR IGNORE INTO words(source_row, hanzi, pinyin, meaning_ru, emoji, hsk_level) VALUES ${placeholders}`
+          `INSERT OR IGNORE INTO words(source_row, hanzi, pinyin, meaning_ru, emoji, hsk_level, pos, example_zh, example_pinyin, example_ru) VALUES ${placeholders}`
         ).bind(...args)
       );
       if (batch.length >= STMTS_PER_BATCH) {
@@ -91,8 +116,13 @@ async function doSeed(env) {
       }
     }
     if (batch.length) await env.DB.batch(batch);
-    console.log("seeded HSK", lv, rows.length);
+    console.log("seeded HSK 3.0 level", lv, rows.length);
   }
+  const after = await env.DB.prepare("SELECT hsk_level lv, COUNT(*) n FROM words GROUP BY hsk_level ORDER BY hsk_level").all();
+  if (after.results.length !== 6 || !after.results.every((r, i) => Number(r.n) === expected[i]))
+    throw new Error("vocab count mismatch: " + JSON.stringify(after.results));
+  await env.DB.prepare("INSERT INTO app_meta(key,value) VALUES('vocab_version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+    .bind(VOCAB_VERSION).run();
 }
 
 export default {
@@ -164,7 +194,7 @@ async function tg(env, method, body, retried = false) {
 
 const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const btn = (text, data) => ({ text, callback_data: data });
-const hz = (s) => String(s ?? "").replace(/\*/g, ""); // убираем служебную звёздочку у некоторых слов
+const hz = (s) => String(s ?? "").replace(/\*/g, "").replace(/\u200b/g, ""); // звёздочка и служебный U+200B
 const cut = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
 // c = { chat, msg? }: если есть msg — редактируем сообщение, иначе отправляем новое
@@ -524,14 +554,16 @@ async function apiRoute(req, url, env) {
   if (url.pathname === "/api/words" && req.method === "GET") {
     await ensureSeed(env);
     const { results } = await env.DB.prepare(
-      "SELECT id, source_row, hanzi, pinyin, meaning_ru, emoji, hsk_level FROM words ORDER BY source_row"
+      "SELECT id, source_row, hanzi, pinyin, meaning_ru, emoji, hsk_level, pos, example_zh, example_pinyin, example_ru FROM words ORDER BY source_row"
     ).all();
     const withLessons = results.map((w) => {
       const level = Number(w.hsk_level) || 1;
-      const lessons = level > 1 ? (NEW_LESSONS.get(w.hanzi) || []) : (LESSONS[hz(w.hanzi)] || []);
+      const clean = hz(w.hanzi);
+      const lessons = level > 1 ? ((NEW_LESSONS[level] && NEW_LESSONS[level].get(clean)) || []) : (LESSONS[clean] || []);
       return {
         id: w.id, source_row: w.source_row, hanzi: w.hanzi, pinyin: w.pinyin,
-        meaning_ru: w.meaning_ru, emoji: w.emoji, level, lessons,
+        meaning_ru: w.meaning_ru, emoji: w.emoji || "", level, lessons,
+        pos: w.pos || "", example_zh: w.example_zh || "", example_pinyin: w.example_pinyin || "", example_ru: w.example_ru || "",
       };
     });
     return new Response(JSON.stringify(withLessons), {
@@ -544,7 +576,7 @@ async function apiRoute(req, url, env) {
     });
   }
   if (req.method !== "POST") return jsonResp({ error: "method" }, 405);
-  if (Number(req.headers.get("content-length") || 0) > 20000) return jsonResp({ error: "too large" }, 413);
+  if (Number(req.headers.get("content-length") || 0) > 500000) return jsonResp({ error: "too large" }, 413);
 
   let body;
   try { body = await req.json(); } catch { return jsonResp({ error: "bad json" }, 400); }
@@ -576,7 +608,7 @@ const GAMES = ["mix", "word", "meaning", "picture", "match", "memory", "build", 
 async function applyProgress(env, user, body) {
   const game = GAMES.includes(body.game) ? body.game : "app";
   const bonus = Math.max(0, Math.min(20, parseInt(body.bonus_xp, 10) || 0));
-  const raw = Array.isArray(body.results) ? body.results.slice(0, 12) : [];
+  const raw = Array.isArray(body.results) ? body.results.slice(0, 6000) : [];
   const items = [];
   for (const r of raw) {
     const id = Number(r && r.id);
@@ -585,17 +617,23 @@ async function applyProgress(env, user, body) {
 
   const ids = [...new Set(items.map((r) => r.id))];
   const state = new Map(); // id -> { score, c, e }
-  let valid = [];
+  const valid = [];
+  const old = new Map();
   if (ids.length) {
-    const ph = ids.map(() => "?").join(",");
-    const ex = await env.DB.prepare(`SELECT id FROM words WHERE id IN (${ph})`).bind(...ids).all();
-    valid = ex.results.map((r) => r.id);
-    const cur = await env.DB.prepare(
-      `SELECT word_id, recognition_score s FROM user_words WHERE user_id=? AND word_id IN (${ph})`
-    ).bind(user.id, ...ids).all();
-    const old = new Map(cur.results.map((r) => [r.word_id, r.s]));
+    // D1: не больше 100 связанных параметров на запрос → читаем пачками по 80.
+    for (let i = 0; i < ids.length; i += 80) {
+      const part = ids.slice(i, i + 80);
+      const ph = part.map(() => "?").join(",");
+      const ex = await env.DB.prepare(`SELECT id FROM words WHERE id IN (${ph})`).bind(...part).all();
+      for (const r of ex.results) valid.push(r.id);
+      const cur = await env.DB.prepare(
+        `SELECT word_id, recognition_score s FROM user_words WHERE user_id=? AND word_id IN (${ph})`
+      ).bind(user.id, ...part).all();
+      for (const r of cur.results) old.set(r.word_id, r.s);
+    }
+    const validSet = new Set(valid);
     for (const it of items) {
-      if (!valid.includes(it.id)) continue;
+      if (!validSet.has(it.id)) continue;
       const st = state.get(it.id) || { score: old.get(it.id) ?? 0, c: 0, e: 0 };
       if (it.ok) { st.c++; st.score = Math.min(5, st.score + 1); }
       else { st.e++; st.score = Math.max(0, st.score - 1); }
@@ -603,37 +641,45 @@ async function applyProgress(env, user, body) {
     }
   }
 
-  const good = items.filter((r) => r.ok && valid.includes(r.id)).length;
-  const total = items.filter((r) => valid.includes(r.id)).length;
+  const validSet = new Set(valid);
+  const good = items.filter((r) => r.ok && validSet.has(r.id)).length;
+  const total = items.filter((r) => validSet.has(r.id)).length;
   const gained = good * 3 + bonus;
 
   const stmts = [];
   if (state.size) {
     const rows = [...state.entries()];
-    const vals = rows.map(() => "(?,?,?,?,?,?,datetime('now', ?),datetime('now'))").join(",");
-    const args = [];
-    for (const [id, st] of rows) {
-      args.push(user.id, id, st.score >= 4 ? "known" : "learning", st.score, st.c, st.e, `+${INTERVAL_MIN[st.score]} minutes`);
+    // 14 строк × 7 параметров = 98 (лимит D1 — 100).
+    for (let i = 0; i < rows.length; i += 14) {
+      const part = rows.slice(i, i + 14);
+      const vals = part.map(() => "(?,?,?,?,?,?,datetime('now', ?),datetime('now'))").join(",");
+      const args = [];
+      for (const [id, st] of part) {
+        args.push(user.id, id, st.score >= 4 ? "known" : "learning", st.score, st.c, st.e, `+${INTERVAL_MIN[st.score]} minutes`);
+      }
+      stmts.push(env.DB.prepare(
+        `INSERT INTO user_words(user_id, word_id, status, recognition_score, correct_count, error_count, next_review_at, updated_at)
+         VALUES ${vals}
+         ON CONFLICT(user_id, word_id) DO UPDATE SET
+           status=excluded.status,
+           recognition_score=excluded.recognition_score,
+           correct_count=correct_count+excluded.correct_count,
+           error_count=error_count+excluded.error_count,
+           next_review_at=excluded.next_review_at,
+           updated_at=excluded.updated_at`
+      ).bind(...args));
     }
-    stmts.push(env.DB.prepare(
-      `INSERT INTO user_words(user_id, word_id, status, recognition_score, correct_count, error_count, next_review_at, updated_at)
-       VALUES ${vals}
-       ON CONFLICT(user_id, word_id) DO UPDATE SET
-         status=excluded.status,
-         recognition_score=excluded.recognition_score,
-         correct_count=correct_count+excluded.correct_count,
-         error_count=error_count+excluded.error_count,
-         next_review_at=excluded.next_review_at,
-         updated_at=excluded.updated_at`
-    ).bind(...args));
 
-    const valid_items = items.filter((r) => valid.includes(r.id));
-    const evVals = valid_items.map(() => "(?,?,?,?)").join(",");
-    const evArgs = [];
-    for (const it of valid_items) evArgs.push(user.id, it.id, `app_${game}`, it.ok ? 1 : 0);
-    stmts.push(env.DB.prepare(
-      `INSERT INTO user_word_events(user_id, word_id, skill, is_correct) VALUES ${evVals}`
-    ).bind(...evArgs));
+    const validItems = items.filter((r) => validSet.has(r.id));
+    for (let i = 0; i < validItems.length; i += 24) {
+      const part = validItems.slice(i, i + 24);
+      const evVals = part.map(() => "(?,?,?,?)").join(",");
+      const evArgs = [];
+      for (const it of part) evArgs.push(user.id, it.id, `app_${game}`, it.ok ? 1 : 0);
+      stmts.push(env.DB.prepare(
+        `INSERT INTO user_word_events(user_id, word_id, skill, is_correct) VALUES ${evVals}`
+      ).bind(...evArgs));
+    }
   }
   if (gained > 0 || total > 0) {
     stmts.push(env.DB.prepare("UPDATE users SET xp = xp + ? WHERE id=?").bind(gained, user.id));
@@ -647,7 +693,7 @@ async function applyProgress(env, user, body) {
          words_reviewed=words_reviewed+excluded.words_reviewed`
     ).bind(user.id, gained, total, good, state.size));
   }
-  if (stmts.length) await env.DB.batch(stmts);
+  for (let i = 0; i < stmts.length; i += 40) await env.DB.batch(stmts.slice(i, i + 40));
 
   const u = await env.DB.prepare("SELECT xp, streak FROM users WHERE id=?").bind(user.id).first();
   const scores = {};

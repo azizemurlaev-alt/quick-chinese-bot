@@ -155,6 +155,15 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
 .ph .php{font-size:15px;color:var(--accent);font-weight:600;margin-top:2px}
 .ph .phr{font-size:15px;margin-top:4px;line-height:1.35}
 .ph .spk{margin-top:8px}
+.opened{background:var(--card);border-radius:18px;padding:12px 14px;margin:4px 0 14px;box-shadow:var(--sh)}
+.opened.empty{background:transparent;border:1px dashed var(--line);box-shadow:none}
+.opened .oh{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:15px}
+.opened .owords{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px;max-height:132px;overflow:auto;overscroll-behavior:contain}
+.opened .ow{background:var(--accent-bg);color:var(--accent);border-radius:10px;padding:5px 9px;font-size:16px;font-weight:700;line-height:1.35;min-width:40px;text-align:center}
+.fc .exz{font-size:19px;font-weight:600;line-height:1.55;margin-top:8px}
+.fc .exr{font-size:15px;color:var(--muted);line-height:1.4}
+.sheet .wdetail{margin:12px 0;padding:12px;background:var(--bg);border-radius:14px;text-align:left}
+.ph.ex .phz{font-size:21px;line-height:1.55}
 </style>
 </head>
 <body>
@@ -165,7 +174,7 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
   var tg = window.Telegram && window.Telegram.WebApp;
   var app = document.getElementById('app');
   var BAD_EMOJI = ['❓', '💬', '➕', '❌', '🔗', '🔢', '◐', '↔️', '📏', '📍', '🔤', '🔹'];
-  var S = { words: [], byId: {}, byHz: {}, scores: {}, due: {}, user: null, lesson: 0, level: 1, tab: 'course', cur: 0, lw: {}, lessons: [], content: { phrases: [], qa: [], gaps: [] } };
+  var S = { words: [], byId: {}, byHz: {}, scores: {}, due: {}, user: null, lesson: 0, level: 1, tab: 'course', cur: 0, lw: {}, lessons: [], content: { phrases: [], qa: [], gaps: [] }, titles: {} };
 
   /* ---------- helpers ---------- */
   function add(el, c) {
@@ -191,7 +200,7 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
   }
   function shuffle(a) { a = a.slice(); for (var i = a.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)); var t = a[i]; a[i] = a[j]; a[j] = t; } return a; }
   function rand(n) { return Math.floor(Math.random() * n); }
-  function clean(s) { return String(s || '').replace(/\*/g, ''); }
+  function clean(s) { return String(s || '').replace(/\*/g, '').replace(/\u200b/g, ''); }
   function norm(s) { return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); }
   function cut(s, n) { return s.length > n ? s.slice(0, n - 1) + '…' : s; }
   function gapLine(z, fill) {
@@ -228,7 +237,7 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
   }
   function submit(game, results, bonus) {
     if (!online()) return Promise.resolve(null);
-    return api('/api/progress', { game: game, results: results.slice(0, 12), bonus_xp: bonus || 0 })
+    return api('/api/progress', { game: game, results: results, bonus_xp: bonus || 0 })
       .then(function (r) {
         if (r.user) S.user = r.user;
         if (r.scores) for (var k in r.scores) { S.scores[k] = r.scores[k]; delete S.due[k]; }
@@ -247,17 +256,20 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
           S.content[kind].push(it);
         });
       });
+      S.titles = d.lesson_titles || {};
     }).catch(function () {});
   }
   function load() {
     return fetch('/api/words').then(function (r) { return r.json(); }).then(function (rows) {
-      var cnt = {};
-      rows.forEach(function (w) { cnt[w.emoji] = (cnt[w.emoji] || 0) + 1; });
       S.words = rows.map(function (w) {
-        var o = { id: w.id, row: w.source_row, hz: clean(w.hanzi), py: w.pinyin, ru: w.meaning_ru, em: w.emoji || '', ls: w.lessons || [], lv: w.level || 1 };
-        o.pic = !!o.em && cnt[w.emoji] === 1 && BAD_EMOJI.indexOf(w.emoji) < 0;
-        S.byId[o.id] = o; S.byHz[o.hz] = o; return o;
+        var o = { id: w.id, row: w.source_row, hz: clean(w.hanzi), py: w.pinyin, ru: w.meaning_ru, ls: w.lessons || [], lv: w.level || 1,
+          pos: w.pos || '', ex: w.example_zh || '', exPy: w.example_pinyin || '', exRu: w.example_ru || '' };
+        S.byId[o.id] = o; if (!S.byHz[o.hz]) S.byHz[o.hz] = o; return o;
       });
+      var nav = savedNav();
+      if (nav.level >= 1 && nav.level <= 6 && S.words.some(function (w) { return w.lv === nav.level; })) S.level = nav.level;
+      if (nav.tab && ['course', 'practice', 'words', 'me'].indexOf(nav.tab) >= 0) S.tab = nav.tab;
+      if (nav.lesson && S.words.some(function (w) { return w.lv === S.level && w.ls.indexOf(nav.lesson) >= 0; })) S.lesson = nav.lesson;
       recompute();
       if (online()) {
         return api('/api/me', {}).then(function (me) {
@@ -277,14 +289,16 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
     ws.forEach(function (w) { var s = S.scores[w.id]; if (s != null) started++; if (s >= 4) known++; });
     return { n: ws.length, known: known, started: started };
   }
+  function savedNav() { try { return JSON.parse(localStorage.getItem('qc_nav') || '{}') || {}; } catch (e) { return {}; } }
+  function saveNav() { try { localStorage.setItem('qc_nav', JSON.stringify({ level: S.level, tab: S.tab, lesson: S.lesson, cur: S.cur })); } catch (e) {} }
   function initCur() {
     var saved = 0;
     try { saved = parseInt(localStorage.getItem('qc_cur_' + S.level), 10) || 0; } catch (e) {}
-    if (saved && S.lw[saved]) { S.cur = saved; return; }
-    for (var i = 0; i < S.lessons.length; i++) { var st = lstat(S.lessons[i]); if (st.known < st.n * 0.8) { S.cur = S.lessons[i]; return; } }
-    S.cur = S.lessons[S.lessons.length - 1] || 0;
+    if (saved && S.lw[saved]) { S.cur = saved; saveNav(); return; }
+    for (var i = 0; i < S.lessons.length; i++) { var st = lstat(S.lessons[i]); if (st.known < st.n * 0.8) { S.cur = S.lessons[i]; saveNav(); return; } }
+    S.cur = S.lessons[S.lessons.length - 1] || 0; saveNav();
   }
-  function setCur(L) { S.cur = L; try { localStorage.setItem('qc_cur_' + S.level, String(L)); } catch (e) {} }
+  function setCur(L) { S.cur = L; try { localStorage.setItem('qc_cur_' + S.level, String(L)); } catch (e) {} saveNav(); }
   function scope() {
     return S.words.filter(function (w) { return w.lv === S.level && (!S.lesson || w.ls.indexOf(S.lesson) >= 0); });
   }
@@ -322,7 +336,7 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
     })));
   }
   function showTab(t) {
-    S.tab = t; go('home');
+    S.tab = t; saveNav(); go('home');
     ({ course: tabCourse, practice: tabPractice, words: tabWords, me: tabMe })[t]();
   }
   function home() { showTab(S.tab); }
@@ -335,7 +349,7 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
   function scopeBar(after) {
     var chips = h('div', { class: 'chips' }), els = [];
     function chip(label, val) {
-      var b = h('button', { class: 'chip', on: { click: function () { S.lesson = val; upd(); if (after) after(); } } }, label);
+      var b = h('button', { class: 'chip', on: { click: function () { S.lesson = val; saveNav(); upd(); if (after) after(); } } }, label);
       b._v = val; chips.appendChild(b); els.push(b);
     }
     function upd() { els.forEach(function (b) { b.className = 'chip' + (b._v === S.lesson ? ' on' : ''); }); }
@@ -359,48 +373,52 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
           var ok = !!have[n];
           return h('button', { class: 'lvrow' + (S.level === n ? ' on' : '') + (ok ? '' : ' off'), on: { click: function () {
             if (!ok) { toast('HSK ' + n + ' скоро появится'); return; }
-            S.level = n; S.lesson = 0; recompute(); initCur(); ov.remove(); showTab(S.tab);
+            S.level = n; S.lesson = 0; recompute(); initCur(); saveNav(); ov.remove(); showTab(S.tab);
           } } }, h('b', {}, 'HSK ' + n), h('span', { class: 'muted' }, ok ? have[n] + ' слов' : 'скоро'), S.level === n ? '✓' : '');
         }),
         h('div', { class: 'muted', style: 'font-size:12.5px;line-height:1.4;text-align:left;margin:2px 2px 12px' },
-          'HSK 2–6 — новые слова. То, что уже было в HSK 1, не повторяется.'),
+          'Курс HSK 3.0: HSK 1 — 319 слов, HSK 2–6 — слова и примеры из @newsilkroad_bot. Слова могут повторяться на разных уровнях.'),
         h('div', { style: 'height:4px' }),
         h('button', { class: 'btn', on: { click: function () { ov.remove(); } } }, 'Закрыть')));
     document.body.appendChild(ov);
   }
   function lessonCard(L) {
-    var st = lstat(L), ws = S.lw[L], cur = S.cur === L, em = [];
-    ws.forEach(function (w) { if (w.em && w.pic && em.length < 4) em.push(w.em); });
-    ws.forEach(function (w) { if (w.em && em.length < 4 && em.indexOf(w.em) < 0) em.push(w.em); });
+    var st = lstat(L), ws = S.lw[L], cur = S.cur === L;
     var sample = ws.slice(0, 3).map(function (w) { return w.hz; }).join(' · ');
-    var pics;
-    if (em.length) pics = em.map(function (e) { return h('span', {}, e); });
-    else {
-      // Если эмодзи нет (HSK 4–6), показываем первые иероглифы разных слов урока.
-      var chars = [], usedCh = {};
-      ws.forEach(function (w) { var c = Array.from(w.hz)[0]; if (chars.length < 4 && !usedCh[c]) { usedCh[c] = 1; chars.push(c); } });
-      ws.forEach(function (w) { if (chars.length < 4) chars.push(Array.from(w.hz)[0]); });
-      pics = chars.map(function (c) { return h('span', {}, c); });
-    }
+    var title = (S.titles[S.level] || [])[L - 1] || '';
+    var chars = [], usedCh = {};
+    ws.forEach(function (w) { var c = Array.from(w.hz)[0]; if (chars.length < 4 && !usedCh[c]) { usedCh[c] = 1; chars.push(c); } });
+    ws.forEach(function (w) { if (chars.length < 4) chars.push(Array.from(w.hz)[0]); });
+    var pics = chars.map(function (c) { return h('span', {}, c); });
     var kids = [h('div', { class: 'r' },
       h('div', { class: 'pic' }, pics),
       h('div', { class: 'mid' }, h('div', { class: 'k' }, 'УРОК ' + L), h('div', { class: 'tt' }, sample),
+        title ? h('div', { class: 'muted', style: 'font-size:12px;line-height:1.3;margin-top:2px' }, title) : null,
         h('div', { class: 'mt' }, st.n + ' ' + plural(st.n, 'слово', 'слова', 'слов') + ' · выучено ' + st.known),
         h('div', { class: 'pb' }, h('i', { style: 'width:' + Math.round(st.known / st.n * 100) + '%' }))))];
     if (cur) {
       kids.push(h('div', { class: 'acts' },
-        h('button', { class: 'circ', on: { click: function () { S.lesson = L; runLearn(L); } } }, h('span', { class: 'b' }, '📖'), 'Учить'),
-        h('button', { class: 'circ pu', on: { click: function () { S.lesson = L; startQuiz('mix'); } } }, h('span', { class: 'b' }, '🎯'), 'Практика'),
-        h('button', { class: 'circ gr', on: { click: function () { S.lesson = L; showTab('practice'); } } }, h('span', { class: 'b' }, '🎮'), 'Игры')));
+        h('button', { class: 'circ', on: { click: function () { S.lesson = L; saveNav(); runLearn(L); } } }, h('span', { class: 'b' }, '📖'), 'Учить'),
+        h('button', { class: 'circ pu', on: { click: function () { S.lesson = L; saveNav(); startQuiz('mix'); } } }, h('span', { class: 'b' }, '🎯'), 'Практика'),
+        h('button', { class: 'circ gr', on: { click: function () { S.lesson = L; saveNav(); showTab('practice'); } } }, h('span', { class: 'b' }, '🎮'), 'Игры')));
       kids.push(h('div', { class: 'hint' }, h('div', { class: 'bubble' }, 'Продолжим с урока ' + L + '!'), h('div', { class: 'mas' }, '🐼')));
     }
     return h('div', { class: 'lc' + (cur ? ' cur' : ''), on: { click: function () { if (S.cur !== L) { setCur(L); tabCourse(); } } } }, kids);
   }
   function tabCourse() {
     var d = dueCount();
+    var allLevel = S.words.filter(function (w) { return w.lv === S.level; });
+    var opened = allLevel.filter(function (w) { return S.scores[w.id] != null; });
     var top = h('div', { class: 'top' }, h('button', { class: 'lvl', on: { click: levelMenu } }, '🗺️ HSK ' + S.level + ' ▾'), h('div', { class: 'sp' }), pills());
+    var openedBlock = h('div', { class: 'opened' + (opened.length ? '' : ' empty') },
+      h('div', { class: 'oh' }, h('b', {}, 'Открытые слова'), h('span', { class: 'muted' }, opened.length + ' из ' + allLevel.length)),
+      opened.length
+        ? h('div', { class: 'owords' }, opened.map(function (w) {
+            return h('button', { class: 'ow', title: w.py + ' — ' + w.ru, on: { click: function () { showWord(w); } } }, w.hz);
+          }))
+        : h('div', { class: 'muted', style: 'font-size:13px;line-height:1.4' }, 'Слова, которые ты изучаешь или повторяешь, появятся здесь.'));
     var list = h('div', {}, S.lessons.map(lessonCard));
-    render(h('div', {}, top,
+    render(h('div', {}, top, openedBlock,
       d ? h('button', { class: 'btn rev', on: { click: startReview } }, '🔁  Пора повторить · ' + d + ' ' + plural(d, 'слово', 'слова', 'слов')) : null,
       list), true);
     var c = app.querySelector('.lc.cur'); if (c && c.scrollIntoView) c.scrollIntoView({ block: 'center' });
@@ -414,18 +432,13 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
     var games = [
       ['🔤', 'Выбери слово', 'Перевод → иероглиф', function () { startQuiz('word'); }],
       ['📖', 'Выбери перевод', 'Иероглиф → перевод', function () { startQuiz('meaning'); }],
-      ['🖼️', 'Картинка', 'Иероглиф → картинка', function () { startQuiz('picture'); }],
       ['🔗', 'Пары', 'Соедини слово и перевод', runMatch],
       ['🧠', 'Мемори', 'Найди пары карточек', runMemory],
       ['🧩', 'Собери слово', 'Сложи из иероглифов', runBuild],
-      ['📝', 'Заполни пропуск', 'Вставь слово в предложение', startGaps],
+      ['📝', 'Заполни пропуск', 'Вставь слово в пример', startGaps],
       ['💬', 'Диалоги', 'Соедини реплику и ответ', startDialogueMatch],
-      ['📚', 'Словосочетания', 'Фразы и выражения', showPhrases]
+      ['📚', 'Тексты и примеры', 'Примеры из HSK, фразы и перевод', showPhrases]
     ];
-    // «Картинка» есть только там, где у слов есть уникальные эмодзи (HSK 1).
-    if (!S.words.some(function (w) { return w.lv === S.level && w.pic; })) {
-      games = games.filter(function (g) { return g[1] !== 'Картинка'; });
-    }
     var grid = h('div', { class: 'grid' });
     games.forEach(function (g) {
       grid.appendChild(h('button', { class: 'tile', on: { click: g[3] } }, h('div', { class: 'e' }, g[0]), h('div', { class: 't' }, g[1]), h('div', { class: 's' }, g[2])));
@@ -452,7 +465,7 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
         var s = S.scores[w.id], cls = s == null ? '' : (s >= 4 ? ' k' : ' l');
         listEl.appendChild(h('button', { class: 'row', on: { click: function () { showWord(w); } } },
           h('div', { class: 'hzl' }, w.hz), h('div', { class: 'mid' }, h('div', { class: 'pl' }, w.py), h('div', { class: 'rl' }, w.ru)),
-          h('div', { class: 'em' }, w.em), h('div', { class: 'dot' + cls })));
+          h('div', { class: 'dot' + cls })));
       });
     }
     var chips = scopeBar(fill);
@@ -503,25 +516,23 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
   }
 
   /* ---------- quiz ---------- */
-  var QLABEL = { word: 'Выбери слово', meaning: 'Выбери перевод', picture: 'Прочитай и выбери картинку' };
+  var QLABEL = { word: 'Выбери слово', meaning: 'Выбери перевод' };
   function buildQ(t, w) {
     var opts, key;
     if (t === 'word') { opts = distract(w, 3, S.words, function (o) { return o.hz; }); key = 'hz'; }
-    else if (t === 'meaning') { opts = distract(w, 3, S.words, function (o) { return o.ru; }); }
-    else { opts = distract(w, 2, S.words.filter(function (o) { return o.pic; }), function (o) { return o.em; }); }
+    else { opts = distract(w, 3, S.words, function (o) { return o.ru; }); }
     opts = shuffle(opts.concat([w]));
     return { t: t, w: w, opts: opts, ans: opts.indexOf(w) };
   }
   function startQuiz(kind) {
     var ws = scope();
-    if (kind === 'picture') ws = ws.filter(function (w) { return w.pic; });
     if (!ws.length) { toast('В этом наборе нет слов для такого задания. Выбери «Все».'); return; }
     var qs = pickWeak(ws, 10).map(function (w) {
       var t = kind;
-      if (kind === 'mix') { var ty = ['word', 'meaning']; if (w.pic) ty.push('picture'); t = ty[rand(ty.length)]; }
+      if (kind === 'mix') { var ty = ['word', 'meaning']; t = ty[rand(ty.length)]; }
       return buildQ(t, w);
     });
-    var titles = { mix: 'Практика', word: 'Выбери слово', meaning: 'Выбери перевод', picture: 'Картинка' };
+    var titles = { mix: 'Практика', word: 'Выбери слово', meaning: 'Выбери перевод' };
     runQuiz(titles[kind], kind, qs, function () { startQuiz(kind); });
   }
   function runQuiz(title, game, qs, again, opts2) {
@@ -535,7 +546,8 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
     function draw() {
       var q = qs[i], w = q.w;
       var prompt;
-      if (q.t === 'gap') prompt = h('div', { class: 'prompt' }, h('div', { class: 'q' }, 'Вставь пропущенное слово'), h('div', { class: 'gapz' }, gapLine(q.gap.z, null)), h('div', { class: 'py' }, q.gap.p));
+      if (q.t === 'gap') prompt = h('div', { class: 'prompt' }, h('div', { class: 'q' }, 'Вставь пропущенное слово'), h('div', { class: 'gapz' }, gapLine(q.gap.z, null)), h('div', { class: 'py' }, q.gap.p),
+        q.gap.r ? h('div', { class: 'muted', style: 'font-size:15px;line-height:1.4;margin-top:7px' }, q.gap.r) : null);
       else if (q.t === 'word') prompt = h('div', { class: 'prompt' }, h('div', { class: 'q' }, QLABEL.word), h('div', { class: 'ru' }, w.ru));
       else prompt = h('div', { class: 'prompt' }, h('div', { class: 'q' }, QLABEL[q.t]), h('div', { class: 'hzb' }, w.hz), h('div', { class: 'py' }, w.py));
       var opts = h('div', { class: 'opts' + (q.t === 'picture' ? ' pic' : '') });
@@ -543,8 +555,7 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
         var cls = 'opt' + (sel === k ? ' sel' : '');
         if (checked) { if (k === q.ans) cls = 'opt ok'; else if (k === sel) cls = 'opt bad'; }
         var inner;
-        if (q.t === 'picture') inner = [h('span', { class: 'ltr' }, 'ABC'.charAt(k)), h('span', { class: 'emo' }, o.em)];
-        else if (q.t === 'word') inner = h('span', { class: 'hz' }, o.hz);
+        if (q.t === 'word') inner = h('span', { class: 'hz' }, o.hz);
         else if (q.t === 'gap') inner = h('span', { class: 'hz' }, o);
         else inner = h('span', { class: 'tx' }, o.ru);
         opts.appendChild(h('button', { class: cls, on: { click: function () { if (!checked) { sel = k; draw(); } } } }, inner));
@@ -559,7 +570,7 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
             window.speechSynthesis ? h('button', { class: 'spk', on: { click: function () { speak(fullZ); } } }, '🔊 Произнести') : null);
         } else {
           fb = h('div', { class: 'fb ' + (ok ? 'ok' : 'bad') }, h('b', {}, ok ? '✅ Верно!' : '❌ Неверно'),
-            h('div', { class: 'w' }, w.hz + ' · ' + w.py + ' ' + w.em), h('div', {}, w.ru),
+            h('div', { class: 'w' }, w.hz + ' · ' + w.py), h('div', {}, w.ru),
             window.speechSynthesis ? h('button', { class: 'spk', on: { click: function () { speak(w.hz); } } }, '🔊 Произнести') : null);
         }
       }
@@ -582,7 +593,7 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
     go('quiz'); draw();
   }
 
-  function mixQ(w) { var ty = ['word', 'meaning']; if (w.pic) ty.push('picture'); return buildQ(ty[rand(ty.length)], w); }
+  function mixQ(w) { var ty = ['word', 'meaning']; return buildQ(ty[rand(ty.length)], w); }
   function startEndless() {
     var ws = scope();
     if (!ws.length) { toast('Нет слов в выбранном уроке'); return; }
@@ -600,25 +611,37 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
   function startReview() {
     var ws = S.words.filter(function (w) { return S.due[w.id]; });
     if (!ws.length) { toast('Пока нечего повторять 🎉'); return; }
-    runQuiz('Повторение', 'review', pickWeak(ws, 10).map(mixQ), startReview);
+    // Повторяем все слова, которые сейчас положено повторить, без ограничения в 10.
+    var all = shuffle(ws).sort(function (a, b) { return bucket(a) - bucket(b); });
+    runQuiz('Повторение', 'review', all.map(mixQ), startReview);
   }
 
   /* ---------- gap fill (предложения и диалоги с пропуском) ---------- */
   function startGaps() {
-    var gs = contentScope('gaps');
+    // Наши пропуски + автоматические пропуски из примеров слов @newsilkroad_bot.
+    // У каждого слова HSK 2–6 есть пример; берём все слова выбранного урока/HSK.
+    var dyn = scope().filter(function (w) { return w.ex && w.ex.indexOf(w.hz) >= 0; }).map(function (w) {
+      var pool = scope().filter(function (o) { return o.id !== w.id && o.hz !== w.hz; });
+      if (pool.length < 3) pool = S.words.filter(function (o) { return o.lv === w.lv && o.id !== w.id && o.hz !== w.hz; });
+      var ds = distract(w, 3, pool, function (o) { return o.hz; });
+      return { z: w.ex.split(w.hz).join('___'), p: w.exPy || '', a: w.hz, o: ds.map(function (o) { return o.hz; }),
+        r: w.exRu || w.ru, lv: w.lv, l: (w.ls[0] || 1), _w: w };
+    });
+    var seen = {}, gs = [];
+    dyn.concat(contentScope('gaps')).forEach(function (g) { if (!seen[g.z]) { seen[g.z] = 1; gs.push(g); } });
     if (!gs.length) {
       toast(S.lesson ? 'В этом уроке пока нет пропусков. Выбери «Весь HSK ' + S.level + '».' : 'Для HSK ' + S.level + ' пока нет пропусков');
       return;
     }
     var picked = shuffle(gs).sort(function (a, b) {
-      var wa = S.byHz[a.a], wb = S.byHz[b.a];
+      var wa = a._w || S.byHz[a.a], wb = b._w || S.byHz[b.a];
       return (wa ? bucket(wa) : 3) - (wb ? bucket(wb) : 3);
-    }).slice(0, 10);
+    });
     var qs = picked.map(function (g) {
       var opts = shuffle([g.a].concat(g.o || []));
       return {
         t: 'gap', gap: g, opts: opts, ans: opts.indexOf(g.a),
-        w: S.byHz[g.a] || { id: 0, hz: g.a, py: '', ru: g.r, em: '', lv: S.level, ls: [] }
+        w: g._w || S.byHz[g.a] || { id: 0, hz: g.a, py: '', ru: g.r, lv: S.level, ls: [] }
       };
     });
     runQuiz('Заполни пропуск', 'gap', qs, startGaps);
@@ -664,20 +687,27 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
 
   /* ---------- список фраз и словосочетаний ---------- */
   function showPhrases() {
-    var ps = contentScope('phrases').slice().sort(function (a, b) { return (a.l || 0) - (b.l || 0); });
+    // Сначала примеры слов @newsilkroad_bot (для HSK 2–6 у каждого слова есть предложение),
+    // затем наши фразы из content_more, перенесённые на новую программу.
+    var ex = scope().filter(function (w) { return w.ex && w.exRu; }).map(function (w) {
+      return { z: w.ex, p: w.exPy || '', r: w.exRu, l: (w.ls[0] || 1), lv: w.lv, ex: 1 };
+    });
+    var seen = {}, ps = [];
+    ex.concat(contentScope('phrases').slice()).forEach(function (p) { if (!seen[p.z]) { seen[p.z] = 1; ps.push(p); } });
+    ps.sort(function (a, b) { return (a.l || 0) - (b.l || 0); });
     if (!ps.length) {
       toast(S.lesson ? 'В этом уроке пока нет фраз. Выбери «Весь HSK ' + S.level + '».' : 'Для HSK ' + S.level + ' пока нет фраз');
       return;
     }
     var rows = ps.map(function (p) {
-      return h('div', { class: 'ph' },
+      return h('div', { class: 'ph' + (p.ex ? ' ex' : '') },
         h('div', { class: 'phl' }, 'Урок ' + p.l),
         h('div', { class: 'phz' }, p.z),
         h('div', { class: 'php' }, p.p),
         h('div', { class: 'phr' }, p.r),
         window.speechSynthesis ? h('button', { class: 'spk', on: { click: function () { speak(p.z); } } }, '🔊 Произнести') : null);
     });
-    render(h('div', {}, header('Словосочетания', ps.length + ' ' + plural(ps.length, 'фраза', 'фразы', 'фраз')),
+    render(h('div', {}, header('Тексты и примеры', ps.length + ' ' + plural(ps.length, 'текст', 'текста', 'текстов')),
       h('div', { class: 'sub' }, scopeInfo()), h('div', { class: 'list' }, rows)));
   }
 
@@ -686,13 +716,18 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
     var all = L ? (S.lw[L] || []) : scope();
     if (!all.length) { toast('Нет слов для изучения'); return; }
     function rank(w) { var s = S.scores[w.id]; return s == null ? 0 : (s < 2 ? 1 : (s < 4 ? 2 : 3)); }
-    var ws = shuffle(all).sort(function (a, b) { return rank(a) - rank(b); }).slice(0, 10);
+    // Без ограничения в 10: прокручиваем все слова выбранного урока / всего HSK.
+    var ws = shuffle(all).sort(function (a, b) { return rank(a) - rank(b); });
     var i = 0, flipped = false, results = [];
     function draw() {
       var w = ws[i];
-      var card = h('div', { class: 'fc' }, h('div', { class: 'hzz' }, w.hz), w.em ? h('div', { class: 'emz' }, w.em) : null);
+      var card = h('div', { class: 'fc' }, h('div', { class: 'hzz' }, w.hz));
       if (flipped) {
         card.appendChild(h('div', { class: 'pyz' }, w.py)); card.appendChild(h('div', { class: 'ruz' }, w.ru));
+        if (w.ex) {
+          card.appendChild(h('div', { class: 'exz' }, w.ex));
+          if (w.exRu) card.appendChild(h('div', { class: 'exr' }, w.exRu));
+        }
         if (window.speechSynthesis) card.appendChild(h('button', { class: 'spk', on: { click: function () { speak(w.hz); } } }, '🔊 Произнести'));
       } else card.appendChild(h('div', { class: 'muted', style: 'margin-top:6px' }, 'Вспомни перевод и произношение'));
       var actions = flipped
@@ -805,7 +840,7 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
           if (slots.length === n) check(); else draw();
         } } }, c.ch));
       });
-      var fb = status === 'ok' || shown ? h('div', { class: 'fb ' + (status === 'ok' ? 'ok' : 'bad') }, h('div', { class: 'w' }, w.hz + ' · ' + w.py + ' ' + w.em), h('div', {}, w.ru)) : null;
+      var fb = status === 'ok' || shown ? h('div', { class: 'fb ' + (status === 'ok' ? 'ok' : 'bad') }, h('div', { class: 'w' }, w.hz + ' · ' + w.py), h('div', {}, w.ru)) : null;
       var action = status === 'ok' || shown ? h('div', { class: 'foot' }, h('button', { class: 'btn primary', on: { click: next } }, i === ws.length - 1 ? 'Завершить' : 'Дальше')) :
         h('button', { class: 'link', on: { click: skip } }, 'Не знаю, показать ответ');
       render(h('div', {}, header('Собери слово', (i + 1) + '/' + ws.length), bar(i / ws.length),
@@ -834,8 +869,13 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
     var st = s == null ? 'Новое слово' : (s >= 4 ? 'Выучено ✓' : 'В процессе: ' + s + ' из 5');
     var ov = h('div', { class: 'ov', on: { click: function (e) { if (e.target === ov) ov.remove(); } } },
       h('div', { class: 'sheet' },
-        h('div', { class: 'hzx' }, w.hz), w.em ? h('div', { class: 'em2' }, w.em) : null, h('div', { class: 'py2' }, w.py), h('div', { class: 'ru2' }, w.ru),
+        h('div', { class: 'hzx' }, w.hz), h('div', { class: 'py2' }, w.py), h('div', { class: 'ru2' }, w.ru),
         Array.from(w.hz).length > 1 ? h('div', { class: 'parts' }, Array.from(w.hz).map(function (c) { return h('span', {}, c); })) : null,
+        w.ex ? h('div', { class: 'wdetail' },
+          h('div', { class: 'muted', style: 'font-size:12px;text-transform:uppercase;letter-spacing:.5px;margin-bottom:4px' }, 'Пример'),
+          h('div', { style: 'font-size:21px;font-weight:600;line-height:1.5' }, w.ex),
+          w.exPy ? h('div', { class: 'muted', style: 'font-size:14px;line-height:1.4;margin-top:4px' }, w.exPy) : null,
+          w.exRu ? h('div', { style: 'font-size:15px;line-height:1.4;margin-top:5px' }, w.exRu) : null) : null,
         w.ls.length ? h('div', { class: 'st' }, 'HSK ' + w.lv + ' · ' + (w.ls.length > 1 ? 'уроки: ' : 'урок ') + w.ls.join(', ')) : null,
         h('div', { class: 'st' }, st),
         window.speechSynthesis ? h('button', { class: 'btn', on: { click: function () { speak(w.hz); } } }, '🔊  Произнести') : null,
@@ -857,7 +897,7 @@ button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;paddin
     document.documentElement.setAttribute('data-theme', 'dark');
   }
   render(h('div', { class: 'center' }, h('div', { class: 'big' }, '📚'), h('div', { class: 'muted' }, 'Загрузка…')));
-  load().then(function () { showTab('course'); }).catch(function () {
+  load().then(function () { showTab(S.tab || 'course'); }).catch(function () {
     render(h('div', { class: 'center' }, h('div', { class: 'big' }, '😕'), h('h2', {}, 'Не удалось загрузить слова'), h('div', { class: 'muted' }, 'Проверьте интернет и откройте приложение снова.')));
   });
 })();
